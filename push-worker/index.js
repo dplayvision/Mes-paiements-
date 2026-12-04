@@ -45,6 +45,23 @@ function localDate() {
   const parts = new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Brussels',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date());
   const obj=Object.fromEntries(parts.map(p=>[p.type,p.value])); return `${obj.year}-${obj.month}-${obj.day}`;
 }
+
+// Heure locale de Belgique, indépendante du fuseau horaire du serveur GitHub Actions.
+function localTime(date = new Date()) {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Europe/Brussels',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23'
+  }).formatToParts(date);
+  const obj = Object.fromEntries(parts.map(p => [p.type, p.value]));
+  return `${obj.hour}:${obj.minute}`;
+}
+
+function configuredReminderHour(settings = {}) {
+  const value = String(settings.hour || '08:00');
+  return /^([01]\\d|2[0-3]):[0-5]\\d$/.test(value) ? value : '08:00';
+}
 function reminderKey(type,id,due,offset) { return crypto.createHash('sha256').update([type,id,due,offset].join('|')).digest('hex'); }
 
 function stableReminderValue(value) {
@@ -182,31 +199,89 @@ async function collectChangedPaymentJobs(payments, today, stateRef) {
   return jobs;
 }
 async function main() {
-  const today=localDate(),rootRef=db.collection('users').doc(OWNER),rootSnap=await rootRef.get();
-  if(!rootSnap.exists)throw new Error('Document utilisateur introuvable');
-  const rootData=rootSnap.data()||{},appRef=rootRef.collection('apps').doc('mes-paiements');
-  const subs=(await appRef.collection('pushSubscriptions').get()).docs.filter(d=>d.data().enabled!==false&&d.data().subscription?.endpoint);
-  const [payments,domiciliations,permanentDomiciliations,contracts]=await Promise.all([
-    readCollection(appRef,'payments',rootData.payments),readCollection(appRef,'domiciliations',rootData.domiciliations),
-    readCollection(appRef,'permanentDomiciliations',rootData.permanentDomiciliations),readCollection(appRef,'contracts',rootData.contracts)
+  const now = new Date();
+  const today = localDate();
+  const currentTime = localTime(now);
+  const rootRef = db.collection('users').doc(OWNER);
+  const rootSnap = await rootRef.get();
+  if (!rootSnap.exists) throw new Error('Document utilisateur introuvable');
+
+  const rootData = rootSnap.data() || {};
+  const appRef = rootRef.collection('apps').doc('mes-paiements');
+  const settings = rootData.notificationSettings || {};
+  const reminderHour = configuredReminderHour(settings);
+  const scheduledRemindersAllowed = currentTime >= reminderHour;
+
+  const subs = (await appRef.collection('pushSubscriptions').get()).docs
+    .filter(d => d.data().enabled !== false && d.data().subscription?.endpoint);
+
+  const [payments, domiciliations, permanentDomiciliations, contracts] = await Promise.all([
+    readCollection(appRef, 'payments', rootData.payments),
+    readCollection(appRef, 'domiciliations', rootData.domiciliations),
+    readCollection(appRef, 'permanentDomiciliations', rootData.permanentDomiciliations),
+    readCollection(appRef, 'contracts', rootData.contracts)
   ]);
-  const deletedPayments=new Set((rootData.deletedPaymentIds||[]).map(String)),deletedDoms=new Set((rootData.deletedDomiciliationIds||[]).map(String));
-  const deletedPermanent=new Set((rootData.deletedPermanentDomiciliationIds||[]).map(String)),deletedContracts=new Set((rootData.deletedContractIds||[]).map(String));
-  const deletedInstallments=new Set((rootData.deletedInstallmentIds||[]).map(String));
-  const livePayments=payments.filter(p=>!deletedPayments.has(String(p.id))).map(p=>({...p,installments:(p.installments||[]).filter(i=>!deletedInstallments.has(String(p.id)+'::'+String(i.id)))}));
-  const jobs=collect({...rootData,payments:livePayments,domiciliations:domiciliations.filter(d=>!deletedDoms.has(String(d.id))),permanentDomiciliations:permanentDomiciliations.filter(d=>!deletedPermanent.has(String(d.id))),contracts:contracts.filter(c=>!deletedContracts.has(String(c.id)))},today);
-  const paymentStateRef=appRef.collection('paymentReminderState');
-  const changedPaymentJobs=await collectChangedPaymentJobs(livePayments,today,paymentStateRef);
-  jobs.push(...changedPaymentJobs);
-  console.log(`Date Bruxelles ${today}, ${jobs.length} rappel(s) dont ${changedPaymentJobs.length} modification(s) de paiement, ${subs.length} appareil(s) actif(s).`);
-  if(!subs.length){console.log('Aucun appareil actif : aucun rappel envoyé.');return;}
-  const sentRef=appRef.collection('sentReminders');
-  for(const job of jobs) {
-    await sendJob(job,subs,sentRef,today);
-    if(job._paymentStateRef) {
-      const delivery=await sentRef.doc(job.key).get();
-      if(delivery.exists && delivery.data()?.complete===true) {
-        await job._paymentStateRef.set({fingerprint:job._fingerprint,updatedAt:admin.firestore.FieldValue.serverTimestamp()},{merge:true});
+
+  const deletedPayments = new Set((rootData.deletedPaymentIds || []).map(String));
+  const deletedDoms = new Set((rootData.deletedDomiciliationIds || []).map(String));
+  const deletedPermanent = new Set((rootData.deletedPermanentDomiciliationIds || []).map(String));
+  const deletedContracts = new Set((rootData.deletedContractIds || []).map(String));
+  const deletedInstallments = new Set((rootData.deletedInstallmentIds || []).map(String));
+
+  const livePayments = payments
+    .filter(p => !deletedPayments.has(String(p.id)))
+    .map(p => ({
+      ...p,
+      installments: (p.installments || []).filter(
+        i => !deletedInstallments.has(String(p.id) + '::' + String(i.id))
+      )
+    }));
+
+  // Les rappels d'échéance (J-3, jour J et garanties) attendent l'heure choisie.
+  // Le workflow peut tourner toutes les 5 minutes : le premier passage après
+  // l'heure configurée envoie les rappels, puis sentReminders empêche les doublons.
+  const scheduledJobs = scheduledRemindersAllowed
+    ? collect({
+        ...rootData,
+        payments: livePayments,
+        domiciliations: domiciliations.filter(d => !deletedDoms.has(String(d.id))),
+        permanentDomiciliations: permanentDomiciliations.filter(d => !deletedPermanent.has(String(d.id))),
+        contracts: contracts.filter(c => !deletedContracts.has(String(c.id)))
+      }, today)
+    : [];
+
+  // Les alertes signalant une modification de paiement restent immédiates :
+  // elles ne sont pas des rappels d'échéance programmés.
+  const paymentStateRef = appRef.collection('paymentReminderState');
+  const changedPaymentJobs = await collectChangedPaymentJobs(livePayments, today, paymentStateRef);
+  const jobs = [...scheduledJobs, ...changedPaymentJobs];
+
+  console.log(
+    `Date Bruxelles ${today}, heure ${currentTime}, heure de rappel ${reminderHour}, ` +
+    `rappels programmés ${scheduledRemindersAllowed ? 'autorisés' : 'en attente'}, ` +
+    `${scheduledJobs.length} rappel(s) d'échéance, ${changedPaymentJobs.length} modification(s) de paiement, ` +
+    `${subs.length} appareil(s) actif(s).`
+  );
+
+  if (!subs.length) {
+    console.log('Aucun appareil actif : aucun rappel envoyé.');
+    return;
+  }
+  if (!jobs.length) {
+    console.log('Aucune notification à envoyer pour ce passage.');
+    return;
+  }
+
+  const sentRef = appRef.collection('sentReminders');
+  for (const job of jobs) {
+    await sendJob(job, subs, sentRef, today);
+    if (job._paymentStateRef) {
+      const delivery = await sentRef.doc(job.key).get();
+      if (delivery.exists && delivery.data()?.complete === true) {
+        await job._paymentStateRef.set({
+          fingerprint: job._fingerprint,
+          updatedAt: admin.firestore.FieldValue.serverTimestamp()
+        }, { merge: true });
       }
     }
   }
