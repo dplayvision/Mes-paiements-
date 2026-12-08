@@ -68,6 +68,7 @@ button{border:0;border-radius:11px;padding:11px 14px;font-size:15px;font-weight:
 .paymentMonthLabel,.domiciliationMonthLabel{font-size:12px;color:#777}
 .paymentMonthDate,.domiciliationMonthDate{font-size:14px;font-weight:700;margin-top:2px}
 .paymentMonthAmount,.domiciliationMonthAmount{font-size:15px;font-weight:700;margin-top:2px}
+.paymentMonthEdit{flex-shrink:0;background:#e9e9ee;color:#111;padding:8px 10px;font-size:12px}
 .paymentLast,.domiciliationLast{font-size:10px;font-weight:700;background:#e5e2ff;color:#5856d6;border-radius:6px;padding:3px 6px;margin-left:5px}
 .paymentActions,.domiciliationActions,.permanentActions{display:flex;flex-wrap:wrap;gap:7px;margin-top:10px}
 .paymentActions button,.domiciliationActions button,.permanentActions button{padding:8px 10px;font-size:13px}
@@ -1754,7 +1755,12 @@ function createPaymentCard(payment){
   const status=inst.paid?`<span class="badge badgePaid">PAYÉE</span>`:`<span class="badge badgeUnpaid">À PAYER</span>`;
   const last=index===payment.installments.length-1?`<span class="paymentLast">DERNIÈRE</span>`:"";
   info.innerHTML=`<div class="paymentMonthLabel">Échéance ${index+1}/${months} ${status} ${last}</div><div class="paymentMonthDate">${formatDate(inst.date)||"-"}</div><div class="paymentMonthAmount">${euro(inst.amount)}</div>`;
-  row.appendChild(checkbox);row.appendChild(info);schedule.appendChild(row);
+  const editInstallmentBtn=document.createElement("button");
+  editInstallmentBtn.type="button";editInstallmentBtn.className="paymentMonthEdit";
+  editInstallmentBtn.textContent="✏️ Modifier";
+  editInstallmentBtn.setAttribute("aria-label",`Modifier l'échéance ${index+1}`);
+  editInstallmentBtn.addEventListener("click",()=>openEdit(payment.id,inst.id));
+  row.appendChild(checkbox);row.appendChild(info);row.appendChild(editInstallmentBtn);schedule.appendChild(row);
  });
  expanded.appendChild(schedule);
  const actions=document.createElement("div");actions.className="paymentActions";
@@ -1815,6 +1821,9 @@ async function saveEdit(){
  payment.iban=document.getElementById("editIban").value.trim().toUpperCase().replace(/\s/g,"");
  payment.communication=document.getElementById("editCommunication").value.trim();
  inst.date=document.getElementById("editDate").value;inst.amount=roundMoney(amount);
+ // Le total du paiement suit toujours la somme réelle de toutes les échéances,
+ // y compris lorsqu'on modifie directement la dernière échéance.
+ payment.totalAmount=roundMoney(payment.installments.reduce((sum,item)=>sum+Number(item.amount||0),0));
  await saveData();closeEdit();render();alert("Modification enregistrée.");
 }
 
