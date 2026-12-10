@@ -1737,10 +1737,12 @@ function createPaymentCard(payment){
  }else{
   const done=document.createElement("div");done.className="paymentNext";done.innerHTML=`<div style="text-align:center;font-weight:700;color:#167c2e">✓ Toutes les échéances sont payées</div>`;expanded.appendChild(done);
  }
- if(payment.photo){
+ {
   const photos=document.createElement("div");photos.className="paymentPhotos";
   const box=document.createElement("div");box.className="paymentPhotoBox";
-  box.innerHTML=`<img src="${payment.photo}" class="paymentPhoto" onclick="openPhoto('${escapeJs(payment.id)}')"><div class="paymentPhotoActions"><button class="secondary" onclick="openPhoto('${escapeJs(payment.id)}')">📄 Document</button><button class="danger" onclick="deletePhotoFromPayment('${escapeJs(payment.id)}')">🗑️</button></div>`;
+  box.innerHTML=payment.photo
+   ? `<img src="${payment.photo}" class="paymentPhoto" onclick="openPhoto('${escapeJs(payment.id)}')"><div class="paymentPhotoActions"><button class="secondary" onclick="openPhoto('${escapeJs(payment.id)}')">📄 Document</button><button class="danger" onclick="deletePhotoFromPayment('${escapeJs(payment.id)}')">🗑️ Supprimer</button><button class="secondary" onclick="choosePaymentPhoto('${escapeJs(payment.id)}')">🔄 Remplacer</button></div>`
+   : `<div class="domiciliationPhotoEmpty">Aucun document</div><div class="paymentPhotoActions"><button class="secondary" onclick="choosePaymentPhoto('${escapeJs(payment.id)}')">＋ Ajouter une photo</button></div>`;
   photos.appendChild(box);expanded.appendChild(photos);
  }
  const scheduleButton=document.createElement("button");scheduleButton.className="secondary paymentScheduleButton";
@@ -1933,6 +1935,21 @@ async function deletePhotoFromPayment(paymentId){
  if(!confirm("Supprimer ce document ?"))return;
  payment.photo="";await deletePhotoDB(paymentPhotoKey(paymentId));await saveData();render();
 }
+async function choosePaymentPhoto(paymentId){
+ const payment=data.find(p=>String(p.id)===String(paymentId));if(!payment)return;
+ const input=document.createElement("input");input.type="file";input.accept="image/*";input.capture="environment";
+ input.onchange=function(){
+  const file=this.files&&this.files[0];this.value="";if(!file)return;
+  compressDomiciliationPhoto(file,async photo=>{
+   try{
+    payment.photo=photo;
+    await saveData();
+    render();
+   }catch(error){alert("Impossible d'enregistrer la photo : "+(error.message||error));}
+  });
+ };
+ input.click();
+}
 
 /* ==================================================
    DOMICILIATIONS CLASSIQUES
@@ -2088,9 +2105,16 @@ function renderDomiciliations(){
    row.appendChild(checkbox);row.appendChild(info);schedule.appendChild(row);
   }
   card.appendChild(schedule);
-  if(Array.isArray(dom.photos)&&dom.photos.some(Boolean)){
+  {
    const photos=document.createElement("div");photos.className="domiciliationPhotos";
-   dom.photos.forEach((photo,index)=>{if(!photo)return;const box=document.createElement("div");box.className="domiciliationPhotoBox";box.innerHTML=`<img src="${photo}" class="domiciliationPhoto" onclick="openDomiciliationPhoto('${escapeJs(dom.id)}',${index})"><div class="domiciliationPhotoActions"><button class="secondary" onclick="openDomiciliationPhoto('${escapeJs(dom.id)}',${index})">📄 Voir</button><button class="danger" onclick="deleteDomiciliationPhoto('${escapeJs(dom.id)}',${index})">🗑️</button></div>`;photos.appendChild(box);});
+   if(!Array.isArray(dom.photos))dom.photos=["",""];while(dom.photos.length<2)dom.photos.push("");
+   dom.photos.forEach((photo,index)=>{
+    const box=document.createElement("div");box.className="domiciliationPhotoBox";
+    box.innerHTML=photo
+     ? `<img src="${photo}" class="domiciliationPhoto" onclick="openDomiciliationPhoto('${escapeJs(dom.id)}',${index})"><div class="domiciliationPhotoActions"><button class="secondary" onclick="openDomiciliationPhoto('${escapeJs(dom.id)}',${index})">📄 Voir</button><button class="danger" onclick="deleteDomiciliationPhoto('${escapeJs(dom.id)}',${index})">🗑️ Supprimer</button><button class="secondary" onclick="chooseDomiciliationCardPhoto('${escapeJs(dom.id)}',${index})">🔄 Remplacer</button></div>`
+     : `<div class="domiciliationPhotoEmpty">Photo ${index+1}<br>Aucune photo</div><div class="domiciliationPhotoActions"><button class="secondary" onclick="chooseDomiciliationCardPhoto('${escapeJs(dom.id)}',${index})">＋ Ajouter</button></div>`;
+    photos.appendChild(box);
+   });
    card.appendChild(photos);
   }
   const actions=document.createElement("div");actions.className="domiciliationActions";
@@ -2201,6 +2225,20 @@ async function deleteDomiciliationPhoto(id,index){
  if(!Array.isArray(dom.photos))dom.photos=["",""];dom.photos[index]="";
  await deletePhotoDB(domiciliationPhotoKey(dom.id,index));await saveDomiciliations();renderDomiciliations();
  if(domEditId&&String(domEditId)===String(id))renderDomiciliationEditPhotos();
+}
+function chooseDomiciliationCardPhoto(id,index){
+ const input=document.createElement("input");input.type="file";input.accept="image/*";input.capture="environment";
+ input.onchange=function(){
+  const file=this.files&&this.files[0];this.value="";if(!file)return;
+  compressDomiciliationPhoto(file,async photo=>{
+   const dom=domiciliations.find(d=>String(d.id)===String(id));if(!dom)return;
+   if(!Array.isArray(dom.photos))dom.photos=["",""];while(dom.photos.length<2)dom.photos.push("");
+   dom.photos[index]=photo;
+   try{await saveDomiciliations();renderDomiciliations();if(domEditId&&String(domEditId)===String(id))renderDomiciliationEditPhotos();}
+   catch(error){alert("Impossible d'enregistrer la photo : "+(error.message||error));}
+  });
+ };
+ input.click();
 }
 
 /* ==================================================
@@ -2433,12 +2471,14 @@ function renderPermanentDomiciliations(){
    });
    schedule.appendChild(yearBox);
   }
-  if(Array.isArray(dom.photos)&&dom.photos.some(Boolean)){
+  {
    const photos=document.createElement("div");photos.className="permanentPhotos";
+   if(!Array.isArray(dom.photos))dom.photos=["",""];while(dom.photos.length<2)dom.photos.push("");
    dom.photos.forEach((photo,index)=>{
-    if(!photo)return;
     const box=document.createElement("div");box.className="permanentPhotoBox";
-    box.innerHTML=`<img src="${photo}" class="permanentPhoto" onclick="openPermanentPhoto('${escapeJs(dom.id)}',${index})"><div class="permanentPhotoButtons"><button class="secondary" onclick="openPermanentPhoto('${escapeJs(dom.id)}',${index})">📄 Voir</button><button class="danger" onclick="deletePermanentPhoto('${escapeJs(dom.id)}',${index})">🗑️</button></div>`;
+    box.innerHTML=photo
+     ? `<img src="${photo}" class="permanentPhoto" onclick="openPermanentPhoto('${escapeJs(dom.id)}',${index})"><div class="permanentPhotoButtons"><button class="secondary" onclick="openPermanentPhoto('${escapeJs(dom.id)}',${index})">📄 Voir</button><button class="danger" onclick="deletePermanentPhoto('${escapeJs(dom.id)}',${index})">🗑️ Supprimer</button><button class="secondary" onclick="choosePermanentCardPhoto('${escapeJs(dom.id)}',${index})">🔄 Remplacer</button></div>`
+     : `<div class="permanentPhotoEmpty">Photo ${index+1}<br>Aucune photo</div><div class="permanentPhotoButtons"><button class="secondary" onclick="choosePermanentCardPhoto('${escapeJs(dom.id)}',${index})">＋ Ajouter</button></div>`;
     photos.appendChild(box);
    });
    card.appendChild(photos);
@@ -2540,6 +2580,20 @@ async function deletePermanentPhoto(id,index){
  if(!Array.isArray(dom.photos))dom.photos=["",""];dom.photos[index]="";
  await deletePhotoDB(permanentPhotoKey(dom.id,index));await savePermanentDomiciliations();renderPermanentDomiciliations();
  if(permanentEditId&&String(permanentEditId)===String(id))renderPermanentEditPhotos();
+}
+function choosePermanentCardPhoto(id,index){
+ const input=document.createElement("input");input.type="file";input.accept="image/*";input.capture="environment";
+ input.onchange=function(){
+  const file=this.files&&this.files[0];this.value="";if(!file)return;
+  compressDomiciliationPhoto(file,async photo=>{
+   const dom=permanentDomiciliations.find(d=>String(d.id)===String(id));if(!dom)return;
+   if(!Array.isArray(dom.photos))dom.photos=["",""];while(dom.photos.length<2)dom.photos.push("");
+   dom.photos[index]=photo;
+   try{await savePermanentDomiciliations();renderPermanentDomiciliations();if(permanentEditId&&String(permanentEditId)===String(id))renderPermanentEditPhotos();}
+   catch(error){alert("Impossible d'enregistrer la photo : "+(error.message||error));}
+  });
+ };
+ input.click();
 }
 
 /* ==================================================
