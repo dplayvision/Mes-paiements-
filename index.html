@@ -61,14 +61,14 @@ button{border:0;border-radius:11px;padding:11px 14px;font-size:15px;font-weight:
 .paymentScheduleButton,.domiciliationScheduleButton{width:100%;margin-top:10px}
 .paymentSchedule,.domiciliationSchedule{margin-top:10px}
 .paymentSchedule.hidden,.domiciliationSchedule.hidden{display:none!important}
-.paymentMonth,.domiciliationMonth{display:flex;align-items:center;gap:10px;padding:10px;border:1px solid #e1e1e6;border-radius:12px;margin-top:7px;background:#fff}
+.paymentMonth,.domiciliationMonth{display:grid;grid-template-columns:24px minmax(0,1fr);align-items:center;gap:8px 10px;padding:12px;border:1px solid #e1e1e6;border-radius:12px;margin-top:9px;background:#fff}
 .paymentMonth.paid,.domiciliationMonth.paid{background:#f3fff5;border-color:#b7e5c0}
 .paymentMonth input,.domiciliationMonth input{width:21px!important;height:21px!important;margin:0!important;padding:0!important;flex-shrink:0}
 .paymentMonthInfo,.domiciliationMonthInfo{flex:1;min-width:0}
 .paymentMonthLabel,.domiciliationMonthLabel{font-size:12px;color:#777}
 .paymentMonthDate,.domiciliationMonthDate{font-size:14px;font-weight:700;margin-top:2px}
 .paymentMonthAmount,.domiciliationMonthAmount{font-size:15px;font-weight:700;margin-top:2px}
-.paymentMonthEdit{flex-shrink:0;background:#e9e9ee;color:#111;padding:8px 10px;font-size:12px}
+.paymentMonthEdit{grid-column:2;width:100%;min-height:40px;background:#e9e9ee;color:#111;padding:9px 12px;font-size:13px;font-weight:700;border-radius:9px;display:block;white-space:normal}
 .paymentLast,.domiciliationLast{font-size:10px;font-weight:700;background:#e5e2ff;color:#5856d6;border-radius:6px;padding:3px 6px;margin-left:5px}
 .paymentActions,.domiciliationActions,.permanentActions{display:flex;flex-wrap:wrap;gap:7px;margin-top:10px}
 .paymentActions button,.domiciliationActions button,.permanentActions button{padding:8px 10px;font-size:13px}
@@ -1759,7 +1759,7 @@ function createPaymentCard(payment){
   info.innerHTML=`<div class="paymentMonthLabel">Échéance ${index+1}/${months} ${status} ${last}</div><div class="paymentMonthDate">${formatDate(inst.date)||"-"}</div><div class="paymentMonthAmount">${euro(inst.amount)}</div>`;
   const editInstallmentBtn=document.createElement("button");
   editInstallmentBtn.type="button";editInstallmentBtn.className="paymentMonthEdit";
-  editInstallmentBtn.textContent="✏️ Modifier";
+  editInstallmentBtn.textContent="✏️ Modifier cette échéance";
   editInstallmentBtn.setAttribute("aria-label",`Modifier l'échéance ${index+1}`);
   editInstallmentBtn.addEventListener("click",()=>openEdit(payment.id,inst.id));
   row.appendChild(checkbox);row.appendChild(info);row.appendChild(editInstallmentBtn);schedule.appendChild(row);
