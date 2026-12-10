@@ -1724,7 +1724,26 @@ function createPaymentCard(payment){
   preview.onclick=header.onclick;
  const summary=document.createElement("div");summary.className="paymentSummary";
  summary.innerHTML=`<div class="paymentSummaryBox"><div class="paymentSummaryTitle">Échéances</div><div class="paymentSummaryValue">${months}</div></div><div class="paymentSummaryBox"><div class="paymentSummaryTitle">Déjà payé</div><div class="paymentSummaryValue">${euro(paidAmount)}</div></div><div class="paymentSummaryBox"><div class="paymentSummaryTitle">Reste</div><div class="paymentSummaryValue">${euro(remainingAmount)}</div></div>`;
+ 
  expanded.appendChild(summary);
+ const countEditor=document.createElement("div");
+ countEditor.className="paymentCountEditor";
+ countEditor.style.cssText="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:12px 0;padding:12px;border:1px solid #d8d8df;border-radius:12px";
+ const countLabel=document.createElement("label");
+ countLabel.textContent="Nombre d’échéances :";
+ countLabel.style.cssText="font-weight:700;flex:1 1 150px";
+ const countInput=document.createElement("input");
+ countInput.type="number";countInput.min="1";countInput.max="600";
+ countInput.step="1";countInput.inputMode="numeric";
+ countInput.value=payment.installments.length;
+ countInput.style.cssText="width:90px;min-height:42px;padding:8px;border:1px solid #bbb;border-radius:8px";
+ const countSave=document.createElement("button");
+ countSave.type="button";countSave.className="secondary";
+ countSave.textContent="Enregistrer le nombre";
+ countSave.addEventListener("click",()=>changeInstallmentCount(payment.id,countInput.value));
+ countEditor.append(countLabel,countInput,countSave);
+ expanded.appendChild(countEditor);
+
  const item=document.createElement("div");item.className="paymentItem";if(remainingMonths===0)item.classList.add("paid");
  item.innerHTML=`<div class="paymentAlias">${escapeHtml(payment.alias||"Sans alias")}</div><div class="paymentBeneficiary">${escapeHtml(payment.beneficiary||"-")}</div><div class="paymentDetails">IBAN : ${escapeHtml(payment.iban||"-")}<br>Montant total : <strong>${euro(total)}</strong><br>Échéances : <strong>${paidCount} / ${months}</strong><br>Déjà payé : <strong>${euro(paidAmount)}</strong><br>Reste : <strong>${euro(remainingAmount)}</strong>${payment.communication?`<br>Communication : <strong>${escapeHtml(payment.communication)}</strong>`:""}</div><div class="paymentProgress"><div class="paymentProgressBar" style="width:${progress}%"></div></div>`;
  expanded.appendChild(item);
@@ -1794,6 +1813,50 @@ function updateSelectionBar(){
  const bar=document.getElementById("selectionBar"),info=document.getElementById("selectionInfo"),count=selectedIds.size;
  if(count>0){bar.classList.add("show");info.textContent=count+(count>1?" sélectionnés":" sélectionné");}
  else bar.classList.remove("show");
+}
+
+async function changeInstallmentCount(paymentId, rawCount){
+ const payment=data.find(p=>String(p.id)===String(paymentId));if(!payment)return;
+ const newCount=Number.parseInt(rawCount,10);
+ if(!Number.isInteger(newCount)||newCount<1||newCount>600){
+  alert("Indique un nombre d’échéances compris entre 1 et 600.");return;
+ }
+ const current=payment.installments.length;
+ if(newCount===current){alert("Le nombre d’échéances est déjà correct.");return;}
+ if(newCount<current){
+  const paid=payment.installments.filter(inst=>inst.paid);
+  const unpaid=payment.installments.filter(inst=>!inst.paid);
+  const removeCount=current-newCount;
+  if(removeCount>unpaid.length){
+   alert("Impossible de réduire à "+newCount+" échéances : cela supprimerait une échéance déjà payée. Les échéances payées sont conservées.");
+   return;
+  }
+  if(!confirm("Réduire de "+current+" à "+newCount+" échéances ? Les échéances déjà payées seront conservées et les échéances non payées en trop seront retirées."))return;
+  // Keep all paid installments, then retain only the earliest remaining unpaid ones.
+  const keepUnpaidCount=newCount-paid.length;
+  const kept=[...paid,...unpaid.slice(0,Math.max(0,keepUnpaidCount))];
+  const keptIds=new Set(kept.map(inst=>String(inst.id)));
+  payment.installments=payment.installments.filter(inst=>keptIds.has(String(inst.id)));
+ }else{
+  if(!confirm("Augmenter de "+current+" à "+newCount+" échéances ? Les nouvelles échéances seront ajoutées à la suite, avec le montant de la dernière échéance existante."))return;
+  const last=payment.installments[payment.installments.length-1];
+  if(!last){alert("Aucune échéance existante pour créer les suivantes.");return;}
+  const baseDate=new Date((last.date||new Date().toISOString().slice(0,10))+"T12:00:00");
+  for(let i=current;i<newCount;i++){
+   const date=new Date(baseDate);
+   date.setMonth(date.getMonth()+1+(i-current));
+   payment.installments.push({
+    id:typeof crypto!=="undefined"&&crypto.randomUUID?crypto.randomUUID():("inst-"+Date.now()+"-"+i),
+    date:date.toISOString().slice(0,10),
+    amount:Number(last.amount||0),
+    paid:false
+   });
+  }
+ }
+ payment.totalAmount=roundMoney(payment.installments.reduce((sum,item)=>sum+Number(item.amount||0),0));
+ await saveData();
+ render();
+ alert("Nombre d’échéances mis à jour. Vérifie les montants et les dates des échéances ajoutées ou restantes.");
 }
 
 /* ==================================================
