@@ -3122,33 +3122,68 @@ let people=[], tickets=[], receiptImage="", editingItems=[];
 const $=id=>document.getElementById(id);
 const money=n=>(Number(n)||0).toLocaleString("fr-BE",{style:"currency",currency:"EUR"});
 const safe=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-function load(){
+let purchaseDbPromise=null;
+function openPurchaseDb(){
+ if(!("indexedDB" in window))return Promise.reject(new Error("IndexedDB indisponible"));
+ if(!purchaseDbPromise)purchaseDbPromise=new Promise((resolve,reject)=>{
+  const req=indexedDB.open("MesPaiementsAchatsDB",1);
+  req.onupgradeneeded=()=>{const db=req.result;if(!db.objectStoreNames.contains("tickets"))db.createObjectStore("tickets",{keyPath:"id"});};
+  req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error||new Error("Ouverture IndexedDB impossible"));
+ });
+ return purchaseDbPromise;
+}
+async function saveTicketsLocal(){
+ // IndexedDB conserve les tickets complets, y compris les photos, sans saturer localStorage.
+ const db=await openPurchaseDb();
+ await new Promise((resolve,reject)=>{
+  const tx=db.transaction("tickets","readwrite"),store=tx.objectStore("tickets");
+  tickets.forEach(t=>store.put(t));
+  tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error||new Error("Écriture locale impossible"));tx.onabort=()=>reject(tx.error||new Error("Écriture locale annulée"));
+ });
+ // Nettoyage des tickets supprimés dans IndexedDB.
+ await new Promise((resolve,reject)=>{
+  const tx=db.transaction("tickets","readwrite"),store=tx.objectStore("tickets"),req=store.getAll();
+  req.onsuccess=()=>{const ids=new Set(tickets.map(t=>String(t.id)));(req.result||[]).forEach(t=>{if(!ids.has(String(t.id)))store.delete(t.id);});};
+  tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error||new Error("Nettoyage local impossible"));
+ });
+}
+async function readTicketsLocal(){
+ const db=await openPurchaseDb();
+ return await new Promise((resolve,reject)=>{
+  const tx=db.transaction("tickets","readonly"),req=tx.objectStore("tickets").getAll();
+  req.onsuccess=()=>resolve(req.result||[]);req.onerror=()=>reject(req.error||new Error("Lecture locale impossible"));
+ });
+}
+async function load(){
  try{people=JSON.parse(localStorage.getItem(PEOPLE_KEY)||"[]");}catch{people=[];}
  try{tickets=JSON.parse(localStorage.getItem(PURCHASE_KEY)||"[]");}catch{tickets=[];}
  if(!Array.isArray(people))people=[];if(!Array.isArray(tickets))tickets=[];
  if(!people.length)people=["Moi"];
+ try{
+  const saved=await readTicketsLocal(),map=new Map(tickets.map(t=>[String(t.id),t]));
+  saved.forEach(t=>map.set(String(t.id),t));tickets=[...map.values()];
+ }catch(e){console.warn("IndexedDB indisponible, conservation locale simplifiée :",e);}
  if(!$("purchaseDate").value)$("purchaseDate").value=new Date().toISOString().slice(0,10);
  renderPeople();renderItems();renderSummary();renderHistory();
 }
-function persist(){
- // Ne pas stocker les photos base64 dans localStorage : cela peut dépasser
- // le quota Safari/iPhone et bloquer l'enregistrement du ticket.
- const localTickets=tickets.map(t=>({...t,image:""}));
+async function persist(){
  try{
   localStorage.setItem(PEOPLE_KEY,JSON.stringify(people));
-  localStorage.setItem(PURCHASE_KEY,JSON.stringify(localTickets));
+  localStorage.setItem(PURCHASE_KEY,JSON.stringify(tickets.map(t=>({...t,image:""}))));
+  await saveTicketsLocal();
  }catch(e){
-  console.warn("Stockage local des achats impossible :",e);
-  alert("Le stockage local est plein. Le ticket reste affiché pour cette session ; vérifie ta connexion et réessaie.");
+  console.error("Enregistrement local des achats impossible :",e);
+  alert("Impossible de conserver ce ticket sur cet iPhone. Vérifie l’espace disponible dans Safari et réessaie. Le ticket reste affiché pour le moment.");
+  throw e;
  }
- // Les photos sont envoyées séparément au stockage cloud si Firebase est connecté.
- syncPurchasesCloud();
+ // La copie locale est déjà enregistrée : la synchronisation cloud ne bloque jamais le prochain ticket.
+ syncPurchasesCloud().catch(e=>console.warn("Synchronisation cloud des achats :",e));
 }
 window.addPurchasePerson=function(){
  const name=$("purchaseNewPerson").value.trim();
  if(!name)return alert("Entre un prénom.");
  if(people.some(p=>p.toLowerCase()===name.toLowerCase()))return alert("Ce prénom existe déjà.");
- people.push(name);$("purchaseNewPerson").value="";persist();renderPeople();renderItems();renderSummary();
+ people.push(name);$("purchaseNewPerson").value="";persist().catch(()=>{});renderPeople();renderItems();renderSummary();
 };
 function renderPeople(){
  $("purchasePeople").innerHTML=people.map((p,i)=>`<span class="purchase-chip">${safe(p)} <button type="button" aria-label="Supprimer ${safe(p)}" style="padding:2px 5px;background:transparent;color:#c00" onclick="removePurchasePerson(${i})">×</button></span>`).join("");
@@ -3160,7 +3195,7 @@ window.removePurchasePerson=function(i){
  if(!confirm("Retirer "+name+" ? Les articles qui lui sont attribués passeront en partage commun."))return;
  people.splice(i,1);
  tickets.forEach(t=>{t.items.forEach(x=>{if(x.owner===name)x.owner="Tous";});if(t.assignment===name)t.assignment="Tous";});
- persist();renderPeople();renderItems();renderSummary();renderHistory();
+ persist().catch(()=>{});renderPeople();renderItems();renderSummary();renderHistory();
 };
 function ownerOptions(selected){
  return `<option value="Tous" ${selected==="Tous"?"selected":""}>Tout le monde</option>`+people.map(p=>`<option value="${safe(p)}" ${selected===p?"selected":""}>${safe(p)}</option>`).join("");
@@ -3197,10 +3232,10 @@ function renderSummary(){
  $("purchaseSummary").innerHTML=`<div><strong>Total enregistré : ${money(grand)}</strong></div>`+Object.entries(totals).map(([p,v])=>`<div style="display:flex;justify-content:space-between;margin-top:7px"><span>${safe(p)}</span><strong>${money(v)}</strong></div>`).join("")+`<div class="small" style="margin-top:8px">${tickets.length} ticket(s) enregistré(s)</div>`;
 }
 function renderHistory(){
- $("purchaseHistory").innerHTML=tickets.length?tickets.slice().reverse().map(t=>`<div class="purchase-ticket"><strong>${safe(t.store||"Ticket")} — ${money(t.total)}</strong><div class="small">${safe(t.date||"")} · ${t.assignment==="Tous"?"Partagé entre tout le monde":("Attribué à "+safe(t.assignment||""))}</div><div class="purchase-actions"><button class="secondary" onclick="showPurchaseTicket('${t.id}')">Détail</button><button class="danger" onclick="deletePurchase('${t.id}')">Supprimer</button></div></div>`).join(""):'<div class="empty">Aucun ticket pour le moment.</div>';
+ $("purchaseHistory").innerHTML=tickets.length?tickets.slice().reverse().map(t=>`<div class="purchase-ticket">${t.image?`<img src="${t.image}" alt="Photo du ticket" style="display:block;max-width:110px;max-height:150px;object-fit:contain;border-radius:8px;margin-bottom:8px">`:""}<strong>${safe(t.store||"Ticket")} — ${money(t.total)}</strong><div class="small">${safe(t.date||"")} · ${t.assignment==="Tous"?"Partagé entre tout le monde":("Attribué à "+safe(t.assignment||""))}</div><div class="purchase-actions"><button class="secondary" onclick="showPurchaseTicket('${t.id}')">Détail</button><button class="danger" onclick="deletePurchase('${t.id}')">Supprimer</button></div></div>`).join(""):'<div class="empty">Aucun ticket pour le moment.</div>';
 }
 window.showPurchaseTicket=function(id){const t=tickets.find(x=>x.id===id);if(!t)return;const sums=allocate(t.items);alert(`${t.store||"Ticket"}\\nTotal : ${money(t.total)}\\n`+Object.entries(sums).map(([p,v])=>p+" : "+money(v)).join("\\n"));};
-window.deletePurchase=function(id){if(!confirm("Supprimer ce ticket ?"))return;tickets=tickets.filter(t=>t.id!==id);persist();renderSummary();renderHistory();};
+window.deletePurchase=async function(id){if(!confirm("Supprimer ce ticket ?"))return;const previous=tickets;tickets=tickets.filter(t=>t.id!==id);try{await persist();}catch(e){tickets=previous;return;}renderSummary();renderHistory();};
 async function setReceipt(file){
  if(!file)return;
  if(!file.type.startsWith("image/"))return alert("Choisis une image.");
@@ -3253,14 +3288,15 @@ window.readPurchaseReceipt=async function(){
   img.src=receiptImage;
  }catch(e){console.error(e);$("purchaseOcrStatus").textContent="Échec de l’analyse. Saisis le total manuellement.";}
 };
-window.savePurchase=function(){
+window.savePurchase=async function(){
  const sum=Math.round((Number($("purchaseTotal").value)||0)*100)/100;
  if(!(sum>0))return alert("Entre ou scanne le montant total du ticket.");
  const owner=$("purchaseAssign").value||"Tous";
  if(owner!=="Tous"&&!people.includes(owner))return alert("Choisis une personne valide.");
  const item={name:"Total du ticket",price:sum,owner};
- tickets.push({id:"achat_"+Date.now()+"_"+Math.random().toString(36).slice(2,7),store:$("purchaseStore").value.trim(),date:$("purchaseDate").value,items:[item],total:sum,image:receiptImage,createdAt:Date.now(),assignment:owner});
- persist();receiptImage="";$("purchaseStore").value="";$("purchaseTotal").value="";$("purchaseAssign").value="Tous";$("purchasePreview").classList.add("hidden");$("purchasePreview").removeAttribute("src");$("purchaseOcrStatus").textContent="Ticket enregistré.";renderAssignOptions();renderSummary();renderHistory();
+ tickets.push({id:"achat_"+Date.now()+"_"+Math.random().toString(36).slice(2,10),store:$("purchaseStore").value.trim(),date:$("purchaseDate").value,items:[item],total:sum,image:receiptImage,createdAt:Date.now(),assignment:owner});
+ try{await persist();}catch(e){tickets.pop();renderSummary();renderHistory();return;}
+ receiptImage="";$("purchaseStore").value="";$("purchaseTotal").value="";$("purchaseAssign").value="Tous";$("purchasePreview").classList.add("hidden");$("purchasePreview").removeAttribute("src");$("purchaseOcrStatus").textContent="Ticket enregistré.";renderAssignOptions();renderSummary();renderHistory();
 };
 function summaryCanvas(){
  const all=tickets.flatMap(t=>t.items||[]),totals=allocate(all),grand=all.reduce((a,x)=>a+(Number(x.price)||0),0);
@@ -3305,11 +3341,12 @@ async function loadPurchasesCloud(){
   tickets=[...map.values()];
   if(settings.exists&&Array.isArray(settings.data().people))people=[...new Set([...people,...settings.data().people])];
   localStorage.setItem(PURCHASE_KEY,JSON.stringify(tickets.map(t=>({...t,image:""}))));localStorage.setItem(PEOPLE_KEY,JSON.stringify(people));
+  try{await saveTicketsLocal();}catch(e){console.warn("Copie locale des tickets cloud impossible :",e);}
   renderPeople();renderSummary();renderHistory();
  }catch(e){console.warn("Chargement cloud Mes achats :",e);}
 }
-document.addEventListener("DOMContentLoaded",()=>{
- load();
+document.addEventListener("DOMContentLoaded",async ()=>{
+ await load();
  $("purchaseAssign").addEventListener("change",()=>{$("purchaseAssignHelp").textContent=$("purchaseAssign").value==="Tous"?"Le montant sera divisé entre toutes les personnes enregistrées.":"Le montant complet sera attribué à "+$("purchaseAssign").value+".";});
  if(window.firebase&&firebase.auth)firebase.auth().onAuthStateChanged(user=>{if(user&&user.uid===OWNER_UID)loadPurchasesCloud();});
 });
