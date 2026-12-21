@@ -3131,8 +3131,17 @@ function load(){
  renderPeople();renderItems();renderSummary();renderHistory();
 }
 function persist(){
- localStorage.setItem(PEOPLE_KEY,JSON.stringify(people));
- localStorage.setItem(PURCHASE_KEY,JSON.stringify(tickets));
+ // Ne pas stocker les photos base64 dans localStorage : cela peut dépasser
+ // le quota Safari/iPhone et bloquer l'enregistrement du ticket.
+ const localTickets=tickets.map(t=>({...t,image:""}));
+ try{
+  localStorage.setItem(PEOPLE_KEY,JSON.stringify(people));
+  localStorage.setItem(PURCHASE_KEY,JSON.stringify(localTickets));
+ }catch(e){
+  console.warn("Stockage local des achats impossible :",e);
+  alert("Le stockage local est plein. Le ticket reste affiché pour cette session ; vérifie ta connexion et réessaie.");
+ }
+ // Les photos sont envoyées séparément au stockage cloud si Firebase est connecté.
  syncPurchasesCloud();
 }
 window.addPurchasePerson=function(){
@@ -3295,7 +3304,7 @@ async function loadPurchasesCloud(){
   }
   tickets=[...map.values()];
   if(settings.exists&&Array.isArray(settings.data().people))people=[...new Set([...people,...settings.data().people])];
-  localStorage.setItem(PURCHASE_KEY,JSON.stringify(tickets));localStorage.setItem(PEOPLE_KEY,JSON.stringify(people));
+  localStorage.setItem(PURCHASE_KEY,JSON.stringify(tickets.map(t=>({...t,image:""}))));localStorage.setItem(PEOPLE_KEY,JSON.stringify(people));
   renderPeople();renderSummary();renderHistory();
  }catch(e){console.warn("Chargement cloud Mes achats :",e);}
 }
