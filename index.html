@@ -325,7 +325,9 @@ body { padding-bottom: calc(90px + env(safe-area-inset-bottom, 0px)) !important;
     <button type="button" class="secondary" onclick="sharePurchaseSummary()">↗️ Partager</button>
   </div>
   <h2 style="margin-top:18px">Historique des tickets</h2>
-  <div id="purchaseHistory"></div>
+  <div id="purchaseHistoryCount" class="small" style="margin-bottom:8px;font-weight:700"></div>
+  <button type="button" class="secondary" style="width:100%;margin-bottom:10px" onclick="refreshPurchaseHistory()">↻ Actualiser mes tickets</button>
+  <div id="purchaseHistory" style="display:block!important;visibility:visible!important;min-height:20px"></div>
 </div>
 
 <div class="tabs">
@@ -3232,9 +3234,41 @@ function renderSummary(){
  $("purchaseSummary").innerHTML=`<div><strong>Total enregistré : ${money(grand)}</strong></div>`+Object.entries(totals).map(([p,v])=>`<div style="display:flex;justify-content:space-between;margin-top:7px"><span>${safe(p)}</span><strong>${money(v)}</strong></div>`).join("")+`<div class="small" style="margin-top:8px">${tickets.length} ticket(s) enregistré(s)</div>`;
 }
 function renderHistory(){
- $("purchaseHistory").innerHTML=tickets.length?tickets.slice().reverse().map(t=>`<div class="purchase-ticket">${t.image?`<img src="${t.image}" alt="Photo du ticket" style="display:block;max-width:110px;max-height:150px;object-fit:contain;border-radius:8px;margin-bottom:8px">`:""}<strong>${safe(t.store||"Ticket")} — ${money(t.total)}</strong><div class="small">${safe(t.date||"")} · ${t.assignment==="Tous"?"Partagé entre tout le monde":("Attribué à "+safe(t.assignment||""))}</div><div class="purchase-actions"><button class="secondary" onclick="showPurchaseTicket('${t.id}')">Détail</button><button class="danger" onclick="deletePurchase('${t.id}')">Supprimer</button></div></div>`).join(""):'<div class="empty">Aucun ticket pour le moment.</div>';
+ const host=$("purchaseHistory");
+ const count=$("purchaseHistoryCount");
+ if(count)count.textContent=tickets.length+" ticket(s) enregistré(s)";
+ if(!tickets.length){
+  host.innerHTML='<div class="purchase-ticket" style="display:block!important;background:#fff;color:#333;padding:16px">Aucun ticket enregistré pour le moment.</div>';
+  return;
+ }
+ host.innerHTML=tickets.slice().sort((a,b)=>(b.createdAt||0)-(a.createdAt||0)).map((t,index)=>{
+  const amount=Number(t.total??(t.items||[]).reduce((a,x)=>a+(Number(x.price)||0),0))||0;
+  const assignment=t.assignment==="Tous"?"Partagé entre tout le monde":("Attribué à "+(t.assignment||"personne non précisée"));
+  const date=t.date?new Date(t.date+"T12:00:00").toLocaleDateString("fr-BE"):"Date non précisée";
+  const image=t.image?`<img src="${t.image}" alt="Photo du ticket" style="display:block;width:auto;max-width:100%;max-height:300px;object-fit:contain;border-radius:10px;margin:12px auto">`:'<div class="small" style="margin-top:8px">Photo du ticket non conservée pour cette ancienne entrée.</div>';
+  return `<article class="purchase-ticket" style="display:block!important;visibility:visible!important;opacity:1!important;background:#fff;color:#222;border:1px solid #cfd5df;border-radius:14px;padding:14px;margin:12px 0">
+   <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
+    <div><strong style="font-size:17px">${safe(t.store||("Ticket "+(tickets.length-index)))}</strong><div style="font-size:13px;color:#666;margin-top:4px">${safe(date)} · ${safe(assignment)}</div></div>
+    <strong style="font-size:19px;white-space:nowrap">${money(amount)}</strong>
+   </div>
+   ${image}
+   <div id="purchaseDetail_${safe(t.id)}" style="display:none;background:#f4f6fa;border-radius:10px;padding:10px;margin-top:10px">
+    <strong>Répartition</strong>
+    ${Object.entries(allocate(t.items||[])).map(([person,value])=>`<div style="display:flex;justify-content:space-between;padding:5px 0"><span>${safe(person)}</span><strong>${money(value)}</strong></div>`).join("")}
+   </div>
+   <div class="purchase-actions" style="display:flex;gap:8px;margin-top:12px">
+    <button type="button" class="secondary" onclick="togglePurchaseDetail('${safe(t.id)}')">Voir le détail</button>
+    <button type="button" class="danger" onclick="deletePurchase('${safe(t.id)}')">Supprimer</button>
+   </div>
+  </article>`;
+ }).join("");
 }
-window.showPurchaseTicket=function(id){const t=tickets.find(x=>x.id===id);if(!t)return;const sums=allocate(t.items);alert(`${t.store||"Ticket"}\\nTotal : ${money(t.total)}\\n`+Object.entries(sums).map(([p,v])=>p+" : "+money(v)).join("\\n"));};
+window.refreshPurchaseHistory=function(){renderHistory();renderSummary();};
+window.togglePurchaseDetail=function(id){
+ const el=$("purchaseDetail_"+id);if(!el)return;
+ el.style.display=el.style.display==="none"?"block":"none";
+};
+window.showPurchaseTicket=function(id){window.togglePurchaseDetail(id);};
 window.deletePurchase=async function(id){if(!confirm("Supprimer ce ticket ?"))return;const previous=tickets;tickets=tickets.filter(t=>t.id!==id);try{await persist();}catch(e){tickets=previous;return;}renderSummary();renderHistory();};
 async function setReceipt(file){
  if(!file)return;
@@ -3343,10 +3377,11 @@ async function loadPurchasesCloud(){
   localStorage.setItem(PURCHASE_KEY,JSON.stringify(tickets.map(t=>({...t,image:""}))));localStorage.setItem(PEOPLE_KEY,JSON.stringify(people));
   try{await saveTicketsLocal();}catch(e){console.warn("Copie locale des tickets cloud impossible :",e);}
   renderPeople();renderSummary();renderHistory();
- }catch(e){console.warn("Chargement cloud Mes achats :",e);}
+ }catch(e){console.warn("Chargement cloud Mes achats :",e);renderHistory();}
+
 }
 document.addEventListener("DOMContentLoaded",async ()=>{
- await load();
+ try{await load();}catch(e){console.error("Chargement des tickets :",e);renderHistory();}
  $("purchaseAssign").addEventListener("change",()=>{$("purchaseAssignHelp").textContent=$("purchaseAssign").value==="Tous"?"Le montant sera divisé entre toutes les personnes enregistrées.":"Le montant complet sera attribué à "+$("purchaseAssign").value+".";});
  if(window.firebase&&firebase.auth)firebase.auth().onAuthStateChanged(user=>{if(user&&user.uid===OWNER_UID)loadPurchasesCloud();});
 });
