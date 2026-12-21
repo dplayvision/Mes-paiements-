@@ -308,11 +308,14 @@ body { padding-bottom: calc(90px + env(safe-area-inset-bottom, 0px)) !important;
     <div id="purchaseOcrStatus" class="small" style="margin-top:7px"></div>
   </div>
   <div class="manualInfo">
-    <strong>Articles détectés / à encoder</strong>
-    <div class="small">Choisis « Tout le monde » pour partager le prix entre toutes les personnes, ou attribue l'article à une personne.</div>
-    <div id="purchaseItems"></div>
-    <button type="button" class="secondary" style="width:100%;margin-top:8px" onclick="addPurchaseItem()">＋ Ajouter un article manuellement</button>
-    <label>Total du ticket (€)</label><input id="purchaseTotal" type="number" step="0.01" inputmode="decimal" placeholder="Calculé automatiquement">
+    <strong>Total du ticket à partager</strong>
+    <div class="small">L'analyse cherche uniquement le montant final « À payer » ou « Total ». Vérifie le montant proposé : tu peux le corriger manuellement.</div>
+    <label>Montant total (€)</label><input id="purchaseTotal" type="number" min="0" step="0.01" inputmode="decimal" placeholder="Ex. 27,23">
+    <label>Répartition du ticket</label>
+    <select id="purchaseAssign" style="width:100%;padding:13px;border:1px solid #d1d1d6;border-radius:11px;font-size:16px;background:#fff">
+      <option value="Tous">Pour tout le monde (part égale)</option>
+    </select>
+    <div id="purchaseAssignHelp" class="small" style="margin-top:8px">Le montant sera divisé entre toutes les personnes enregistrées.</div>
     <button type="button" class="primary" style="margin-top:12px" onclick="savePurchase()">Enregistrer le ticket</button>
   </div>
   <h2 style="margin-top:18px">📊 Synthèse des achats</h2>
@@ -3140,13 +3143,14 @@ window.addPurchasePerson=function(){
 };
 function renderPeople(){
  $("purchasePeople").innerHTML=people.map((p,i)=>`<span class="purchase-chip">${safe(p)} <button type="button" aria-label="Supprimer ${safe(p)}" style="padding:2px 5px;background:transparent;color:#c00" onclick="removePurchasePerson(${i})">×</button></span>`).join("");
+ if($("purchaseAssign"))renderAssignOptions();
 }
 window.removePurchasePerson=function(i){
  if(people.length<=1)return alert("Il faut garder au moins une personne.");
  const name=people[i];
  if(!confirm("Retirer "+name+" ? Les articles qui lui sont attribués passeront en partage commun."))return;
- people.splice(i,1);editingItems.forEach(x=>{if(x.owner===name)x.owner="Tous";});
- tickets.forEach(t=>t.items.forEach(x=>{if(x.owner===name)x.owner="Tous";}));
+ people.splice(i,1);
+ tickets.forEach(t=>{t.items.forEach(x=>{if(x.owner===name)x.owner="Tous";});if(t.assignment===name)t.assignment="Tous";});
  persist();renderPeople();renderItems();renderSummary();renderHistory();
 };
 function ownerOptions(selected){
@@ -3161,11 +3165,8 @@ function itemRow(item={},idx){
  <button type="button" class="danger" style="grid-column:1/-1;padding:6px" onclick="removePurchaseItem(${idx})">Supprimer l'article</button>
  </div>`;
 }
-function renderItems(){$("purchaseItems").innerHTML=editingItems.map(itemRow).join("")||'<div class="small">Aucun article. Lance l’analyse ou ajoute un article.</div>';updateTotal();}
-window.addPurchaseItem=function(){editingItems.push({name:"",price:0,owner:"Tous"});renderItems();};
-window.updatePurchaseItem=function(i,k,v){if(!editingItems[i])return;editingItems[i][k]=k==="price"?Number(v):v;updateTotal();};
-window.removePurchaseItem=function(i){editingItems.splice(i,1);renderItems();};
-function updateTotal(){const sum=editingItems.reduce((a,x)=>a+(Number(x.price)||0),0);$("purchaseTotal").value=sum?sum.toFixed(2):"";}
+function renderItems(){}
+function updateTotal(){}
 function allocate(items){
  const totals={};people.forEach(p=>totals[p]=0);
  items.forEach(item=>{
@@ -3175,13 +3176,19 @@ function allocate(items){
  });
  return Object.fromEntries(Object.entries(totals).map(([k,v])=>[k,Math.round(v*100)/100]));
 }
+function renderAssignOptions(){
+ const sel=$("purchaseAssign"),current=sel.value||"Tous";
+ sel.innerHTML='<option value="Tous">Pour tout le monde (part égale)</option>'+people.map(p=>`<option value="${safe(p)}">Uniquement ${safe(p)}</option>`).join("");
+ sel.value=people.includes(current)?current:"Tous";
+ $("purchaseAssignHelp").textContent=sel.value==="Tous"?"Le montant sera divisé entre toutes les personnes enregistrées.":"Le montant complet sera attribué à "+sel.value+".";
+}
 function renderSummary(){
  if(!tickets.length){$("purchaseSummary").textContent="Aucun achat enregistré.";return;}
  const all=tickets.flatMap(t=>t.items||[]),totals=allocate(all),grand=all.reduce((a,x)=>a+(Number(x.price)||0),0);
  $("purchaseSummary").innerHTML=`<div><strong>Total enregistré : ${money(grand)}</strong></div>`+Object.entries(totals).map(([p,v])=>`<div style="display:flex;justify-content:space-between;margin-top:7px"><span>${safe(p)}</span><strong>${money(v)}</strong></div>`).join("")+`<div class="small" style="margin-top:8px">${tickets.length} ticket(s) enregistré(s)</div>`;
 }
 function renderHistory(){
- $("purchaseHistory").innerHTML=tickets.length?tickets.slice().reverse().map(t=>`<div class="purchase-ticket"><strong>${safe(t.store||"Ticket")} — ${money(t.total)}</strong><div class="small">${safe(t.date||"")} · ${(t.items||[]).length} article(s)</div><div class="purchase-actions"><button class="secondary" onclick="showPurchaseTicket('${t.id}')">Détail</button><button class="danger" onclick="deletePurchase('${t.id}')">Supprimer</button></div></div>`).join(""):'<div class="empty">Aucun ticket pour le moment.</div>';
+ $("purchaseHistory").innerHTML=tickets.length?tickets.slice().reverse().map(t=>`<div class="purchase-ticket"><strong>${safe(t.store||"Ticket")} — ${money(t.total)}</strong><div class="small">${safe(t.date||"")} · ${t.assignment==="Tous"?"Partagé entre tout le monde":("Attribué à "+safe(t.assignment||""))}</div><div class="purchase-actions"><button class="secondary" onclick="showPurchaseTicket('${t.id}')">Détail</button><button class="danger" onclick="deletePurchase('${t.id}')">Supprimer</button></div></div>`).join(""):'<div class="empty">Aucun ticket pour le moment.</div>';
 }
 window.showPurchaseTicket=function(id){const t=tickets.find(x=>x.id===id);if(!t)return;const sums=allocate(t.items);alert(`${t.store||"Ticket"}\\nTotal : ${money(t.total)}\\n`+Object.entries(sums).map(([p,v])=>p+" : "+money(v)).join("\\n"));};
 window.deletePurchase=function(id){if(!confirm("Supprimer ce ticket ?"))return;tickets=tickets.filter(t=>t.id!==id);persist();renderSummary();renderHistory();};
@@ -3194,27 +3201,57 @@ $("purchaseCamera").addEventListener("change",e=>setReceipt(e.target.files[0]));
 $("purchaseGallery").addEventListener("change",e=>setReceipt(e.target.files[0]));
 window.readPurchaseReceipt=async function(){
  if(!receiptImage)return alert("Ajoute d’abord une photo du ticket.");
- if(!window.Tesseract)return alert("Le module de lecture OCR n’est pas disponible. Tu peux encoder les articles manuellement.");
- $("purchaseOcrStatus").textContent="Lecture du ticket en cours…";
+ if(!window.Tesseract)return alert("Le module de lecture OCR n’est pas disponible. Saisis le total manuellement.");
+ $("purchaseOcrStatus").textContent="Lecture du montant total en cours…";
  try{
-  const result=await Tesseract.recognize(receiptImage,"fra",{logger:m=>{if(m.status==="recognizing text")$("purchaseOcrStatus").textContent="Analyse : "+Math.round((m.progress||0)*100)+" %";}});
-  const lines=result.data.text.split(/\r?\n/).map(x=>x.trim()).filter(Boolean),found=[];
-  for(const line of lines){
-   const match=line.match(/^(.{2,}?)\s+(-?\d+[,.]\d{2})\s*€?$/);
-   if(match){const name=match[1].replace(/[|]/g,"").trim(),price=Number(match[2].replace(",","."));if(name&&!/total|sous.total|tva|bancontact|visa|rendu|reçu/i.test(name)&&price>=0)found.push({name,price,owner:"Tous"});}
-  }
-  if(found.length){editingItems=found;renderItems();$("purchaseOcrStatus").textContent=found.length+" ligne(s) détectée(s). Vérifie les articles et les prix avant d’enregistrer.";}
-  else $("purchaseOcrStatus").textContent="Texte lu, mais aucun article/prix reconnu automatiquement. Ajoute les lignes manuellement.";
- }catch(e){console.error(e);$("purchaseOcrStatus").textContent="Échec de l’analyse. Tu peux encoder les articles manuellement.";}
+  // Agrandir et améliorer le contraste du ticket pour aider la lecture des petits caractères.
+  const img=new Image();
+  img.onload=async()=>{
+   try{
+    const c=document.createElement("canvas"),scale=Math.max(2,Math.min(4,1800/img.width));
+    c.width=Math.round(img.width*scale);c.height=Math.round(img.height*scale);
+    const cx=c.getContext("2d");cx.filter="grayscale(1) contrast(1.7)";cx.drawImage(img,0,0,c.width,c.height);
+    const result=await Tesseract.recognize(c,"fra+eng",{logger:m=>{if(m.status==="recognizing text")$("purchaseOcrStatus").textContent="Analyse du total : "+Math.round((m.progress||0)*100)+" %";}});
+    const lines=result.data.text.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+    const amountRe=/(?:€\s*)?(\d{1,4}[,.]\d{2})(?:\s*€)?/g;
+    let candidates=[];
+    // Priorité aux libellés de total final, typiques des tickets belges/français.
+    lines.forEach((line,i)=>{
+      if(/a\s*payer|à\s*payer|total\s*(?:ttc|à payer|du|$)|net\s*[àa]\s*payer|montant\s*(?:total|d[uû])/i.test(line)){
+       const vals=[...line.matchAll(amountRe)].map(m=>Number(m[1].replace(",",".")));
+       vals.forEach(v=>candidates.push({v,score:100-i}));
+       if(!vals.length&&lines[i+1])[...lines[i+1].matchAll(amountRe)].forEach(m=>candidates.push({v:Number(m[1].replace(",",".")),score:80-i}));
+      }
+    });
+    // Si le libellé est mal lu, on prend le dernier montant monétaire du ticket,
+    // souvent imprimé dans la zone basse près du total, sans reprendre les lignes d'articles.
+    if(!candidates.length){
+      for(let i=lines.length-1;i>=Math.max(0,lines.length-8);i--){
+       const vals=[...lines[i].matchAll(amountRe)].map(m=>Number(m[1].replace(",",".")));
+       vals.filter(v=>v>0&&v<100000).forEach(v=>candidates.push({v,score:lines.length-i}));
+      }
+    }
+    if(candidates.length){
+      candidates.sort((x,y)=>y.score-x.score);
+      $("purchaseTotal").value=candidates[0].v.toFixed(2);
+      $("purchaseOcrStatus").textContent="Total détecté : "+money(candidates[0].v)+". Vérifie le montant avant d’enregistrer.";
+    }else{
+      $("purchaseOcrStatus").textContent="Le total n’a pas été reconnu. Saisis simplement le montant « À payer » indiqué en bas du ticket.";
+    }
+   }catch(e){console.error(e);$("purchaseOcrStatus").textContent="Lecture impossible. Saisis le total manuellement.";}
+  };
+  img.onerror=()=>{$("purchaseOcrStatus").textContent="Image illisible. Saisis le total manuellement.";};
+  img.src=receiptImage;
+ }catch(e){console.error(e);$("purchaseOcrStatus").textContent="Échec de l’analyse. Saisis le total manuellement.";}
 };
 window.savePurchase=function(){
- const items=editingItems.map(x=>({name:String(x.name||"").trim(),price:Math.round((Number(x.price)||0)*100)/100,owner:x.owner||"Tous"})).filter(x=>x.name&&x.price>=0);
- if(!items.length)return alert("Ajoute au moins un article avec un prix.");
- const sum=Math.round(items.reduce((a,x)=>a+x.price,0)*100)/100;
- const entered=Number($("purchaseTotal").value);
- if(entered>0&&Math.abs(entered-sum)>0.02&&!confirm("Le total des articles ("+money(sum)+") diffère du total du ticket ("+money(entered)+"). Enregistrer quand même ?"))return;
- tickets.push({id:"achat_"+Date.now()+"_"+Math.random().toString(36).slice(2,7),store:$("purchaseStore").value.trim(),date:$("purchaseDate").value,items,total:sum,image:receiptImage,createdAt:Date.now()});
- persist();editingItems=[];receiptImage="";$("purchaseStore").value="";$("purchasePreview").classList.add("hidden");$("purchasePreview").removeAttribute("src");$("purchaseOcrStatus").textContent="Ticket enregistré.";renderItems();renderSummary();renderHistory();
+ const sum=Math.round((Number($("purchaseTotal").value)||0)*100)/100;
+ if(!(sum>0))return alert("Entre ou scanne le montant total du ticket.");
+ const owner=$("purchaseAssign").value||"Tous";
+ if(owner!=="Tous"&&!people.includes(owner))return alert("Choisis une personne valide.");
+ const item={name:"Total du ticket",price:sum,owner};
+ tickets.push({id:"achat_"+Date.now()+"_"+Math.random().toString(36).slice(2,7),store:$("purchaseStore").value.trim(),date:$("purchaseDate").value,items:[item],total:sum,image:receiptImage,createdAt:Date.now(),assignment:owner});
+ persist();receiptImage="";$("purchaseStore").value="";$("purchaseTotal").value="";$("purchaseAssign").value="Tous";$("purchasePreview").classList.add("hidden");$("purchasePreview").removeAttribute("src");$("purchaseOcrStatus").textContent="Ticket enregistré.";renderAssignOptions();renderSummary();renderHistory();
 };
 function summaryCanvas(){
  const all=tickets.flatMap(t=>t.items||[]),totals=allocate(all),grand=all.reduce((a,x)=>a+(Number(x.price)||0),0);
@@ -3264,6 +3301,7 @@ async function loadPurchasesCloud(){
 }
 document.addEventListener("DOMContentLoaded",()=>{
  load();
+ $("purchaseAssign").addEventListener("change",()=>{$("purchaseAssignHelp").textContent=$("purchaseAssign").value==="Tous"?"Le montant sera divisé entre toutes les personnes enregistrées.":"Le montant complet sera attribué à "+$("purchaseAssign").value+".";});
  if(window.firebase&&firebase.auth)firebase.auth().onAuthStateChanged(user=>{if(user&&user.uid===OWNER_UID)loadPurchasesCloud();});
 });
 })();
